@@ -1,0 +1,28 @@
+server:
+  port: ${PORT:8081}
+
+spring:
+  application:
+    name: hl7-gateway
+
+hl7:
+  mllp:
+    enabled: ${HL7_MLLP_ENABLED:true}
+    port: ${HL7_MLLP_PORT:2575}
+    dedup-cache-max-size: ${HL7_DEDUP_CACHE_MAX_SIZE:10000}
+  core-service:
+    graphql-url: ${CORE_SERVICE_GRAPHQL_URL:http://localhost:8080/graphql}
+    connect-timeout: ${CORE_SERVICE_CONNECT_TIMEOUT:2s}
+    read-timeout: ${CORE_SERVICE_READ_TIMEOUT:5s}
+
+# Suppress HAPI internal wire/exception loggers so raw HL7 segments or PID PHI are never logged
+logging:
+  level:
+    ca.uhn.hl7v2: OFF
+    com.hl7ngs.gateway: INFO
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
