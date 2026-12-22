@@ -1,0 +1,101 @@
+scalar Date
+scalar DateTime
+
+enum OrderStatus {
+    ORDERED
+    IN_PROGRESS
+    COMPLETED
+    CANCELLED
+}
+
+enum MessageDirection {
+    IN
+    OUT
+}
+
+type Patient {
+    id: ID!
+    mrn: String!
+    issuingAuthority: String!
+    givenName: String!
+    familyName: String!
+    dateOfBirth: Date
+    sex: String
+    orders: [GeneticTestOrder!]!
+    createdAt: DateTime!
+    updatedAt: DateTime!
+}
+
+type GeneticTestOrder {
+    id: ID!
+    patientId: ID!
+    patient: Patient!
+    placerOrderNumber: String!
+    fillerOrderNumber: String
+    testCode: String!
+    testName: String!
+    specimenType: String
+    clinicalIndicationIcd10: String
+    status: OrderStatus!
+    createdAt: DateTime!
+    updatedAt: DateTime!
+}
+
+type Hl7MessageLog {
+    id: ID!
+    messageControlId: String!
+    messageType: String!
+    direction: MessageDirection!
+    status: String!
+    ackCode: String
+    errorSummary: String
+    createdAt: DateTime!
+}
+
+input UpsertPatientInput {
+    mrn: String!
+    issuingAuthority: String!
+    givenName: String!
+    familyName: String!
+    dateOfBirth: Date
+    sex: String
+}
+
+input CreateGeneticTestOrderInput {
+    patientId: ID!
+    placerOrderNumber: String!
+    fillerOrderNumber: String
+    testCode: String!
+    testName: String!
+    specimenType: String
+    clinicalIndicationIcd10: String
+    status: OrderStatus = ORDERED
+}
+
+input UpdateOrderStatusInput {
+    placerOrderNumber: String!
+    status: OrderStatus!
+    fillerOrderNumber: String
+}
+
+input RecordHl7MessageLogInput {
+    messageControlId: String!
+    messageType: String!
+    direction: MessageDirection!
+    status: String!
+    ackCode: String
+    errorSummary: String
+}
+
+type Query {
+    patientByMrn(mrn: String!, issuingAuthority: String!): Patient
+    orderByPlacerNumber(placerOrderNumber: String!): GeneticTestOrder
+    ordersByPatient(patientId: ID!): [GeneticTestOrder!]!
+}
+
+type Mutation {
+    upsertPatient(input: UpsertPatientInput!): Patient!
+    createGeneticTestOrder(input: CreateGeneticTestOrderInput!): GeneticTestOrder!
+    updateOrderStatus(input: UpdateOrderStatusInput!): GeneticTestOrder!
+    recordHl7MessageLog(input: RecordHl7MessageLogInput!): Hl7MessageLog!
+}

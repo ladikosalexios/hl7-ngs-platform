@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: hl7-ngs-postgres
+    environment:
+      POSTGRES_DB: hl7_core
+      POSTGRES_USER: hl7_user
+      POSTGRES_PASSWORD: hl7_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hl7_user -d hl7_core"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres_data:

@@ -1,0 +1,13 @@
+# Maven / Build outputs
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDEs & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Logs & local env
+*.log
+.env
