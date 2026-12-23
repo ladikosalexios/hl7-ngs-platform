@@ -2,85 +2,96 @@
 
 Two-service Java 21 / Spring Boot 3 system for ingesting HL7 v2 patient and NGS genetic test order messages over MLLP into PostgreSQL behind a GraphQL API.
 
-## Architecture & Slices
+## Architecture Overview
 
 - **`core-service/`** *(Slice 1)*: Spring Boot 3.4, Java 21, Spring for GraphQL (`/graphql`), Spring Data JPA (`open-in-view=false` + `@BatchMapping`), Flyway (`V1__init.sql`), and PostgreSQL 16.
 - **`hl7-gateway/`** *(Slice 2)*: Spring Boot 3.4, Java 21, HAPI HL7v2 MLLP TCP listener (port `2575`, HTTP health port `8081`), parsing `ADT^A04`, `ADT^A08`, `OML^O21`, and `ORM^O01` (including `ORC-1=CA` cancellations), deduplicating `MSH-10` replays, enforcing zero-PHI logging, and calling `core-service` over HTTP GraphQL.
-- **`k8s/`** *(Slice 3)*: Kustomize + Kubernetes manifests (`hl7-ngs` namespace, PostgreSQL `StatefulSet` + PVC + `Secret`, `core-service` and `hl7-gateway` `Deployment`s, `ConfigMap`s, `ClusterIP` `Service`s, startup/readiness/liveness probes, and non-root container security defaults).
-- **`docker-compose.yml`**: Local PostgreSQL 16 instance for non-Kubernetes local runs.
+- **`k8s/` & `Dockerfile`s** *(Slice 3)*: Multi-stage non-root Java 21 container builds and Kustomize Kubernetes manifests (`hl7-ngs` namespace, Postgres `StatefulSet` + PVC, `core-service` and `hl7-gateway` `Deployment`s, probes, and graceful shutdown).
+- **`samples/` & `scripts/send_hl7.py`** *(Slice 4)*: Synthetic HL7 v2 fixtures (`AA`, `AE`, and `AR` scenarios) and a zero-dependency Python 3 MLLP simulator CLI.
 
 ---
 
-## Run on Local Kubernetes (`kind`, `minikube`, or Docker Desktop)
+## 5-Minute End-to-End Demo Walkthrough (Local Kubernetes)
 
-### 1. Build Both Container Images
-
-From the repository root:
+### Step 1 — Build Container Images
 
 ```bash
 docker build -t hl7-ngs/core-service:0.1.0 ./core-service
 docker build -t hl7-ngs/hl7-gateway:0.1.0 ./hl7-gateway
 ```
 
-### 2. Start / Load Images into Your Local Cluster
+### Step 2 — Load Images into Your Local Kubernetes Cluster
 
-**Option A — `kind`:**
-```bash
-kind create cluster --name hl7-ngs
-kind load docker-image hl7-ngs/core-service:0.1.0 hl7-ngs/hl7-gateway:0.1.0 --name hl7-ngs
-```
+- **`kind`**:
+  ```bash
+  kind create cluster --name hl7-ngs
+  kind load docker-image hl7-ngs/core-service:0.1.0 hl7-ngs/hl7-gateway:0.1.0 --name hl7-ngs
+  ```
+- **`minikube`**:
+  ```bash
+  minikube start
+  minikube image load hl7-ngs/core-service:0.1.0
+  minikube image load hl7-ngs/hl7-gateway:0.1.0
+  ```
+- **Docker Desktop Kubernetes**: No image-load step required.
 
-**Option B — `minikube`:**
-```bash
-minikube start
-minikube image load hl7-ngs/core-service:0.1.0
-minikube image load hl7-ngs/hl7-gateway:0.1.0
-```
-
-**Option C — Docker Desktop Kubernetes:**
-No image-load command needed (Docker Desktop's cluster shares your local Docker image store).
-
-### 3. Deploy the Stack
+### Step 3 — Deploy the Stack & Port-Forward
 
 ```bash
-# Preview rendered manifests (optional)
-kubectl kustomize k8s/
-
-# Apply Namespace, Secret, ConfigMaps, Postgres StatefulSet, and both Deployments
 kubectl apply -k k8s/
-
-# Watch pods become Ready (1/1)
-kubectl get pods -n hl7-ngs -w
+kubectl wait --for=condition=ready pod --all -n hl7-ngs --timeout=120s
 ```
 
-### 4. Port-Forward GraphQL (`8080`) & MLLP (`2575`) to `localhost`
-
-Open two terminals (or background one):
+In two backgrounded/separate terminals, expose GraphQL (`8080`) and MLLP (`2575`) locally:
 
 ```bash
-# Forward core-service GraphQL & GraphiQL (http://localhost:8080/graphiql)
-kubectl port-forward -n hl7-ngs svc/core-service 8080:8080
-
-# Forward hl7-gateway MLLP TCP socket (localhost:2575)
-kubectl port-forward -n hl7-ngs svc/hl7-gateway 2575:2575
+kubectl port-forward -n hl7-ngs svc/core-service 8080:8080 &
+kubectl port-forward -n hl7-ngs svc/hl7-gateway 2575:2575 &
 ```
 
-Quick health / GraphQL verification after port-forwarding `core-service`:
+### Step 4 — Run the End-to-End HL7 MLLP Simulator
+
+Send all 6 synthetic fixtures (`ADT^A04`, `OML^O21` + duplicate `MSH-10` replay, `ORM^O01`, `ORC-1=CA` cancel, missing-MRN `AE`, and malformed `AR`) and automatically verify the resulting GraphQL state:
+
 ```bash
-curl -s http://localhost:8080/actuator/health
+./scripts/send_hl7.py --replay --verify-graphql
 ```
 
-### 5. Tear Down
+You can also send any individual `.hl7` file (or inspect the raw HL7 `ACK`):
 
 ```bash
+./scripts/send_hl7.py samples/oml_o21_ngs_order.hl7 --print-raw-ack
+```
+
+*(Note: `samples/*.hl7` use standard `\n` line endings on disk for readability; `send_hl7.py` automatically converts segment endings to HL7's required `\r` (`0x0D`) before MLLP framing.)*
+
+### Step 5 — Inspect Persisted Patient & NGS Orders via `curl` (or GraphiQL)
+
+Open `http://localhost:8080/graphiql` in a browser, or query directly via `curl`:
+
+```bash
+curl -s http://localhost:8080/graphql \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "query": "query { patientByMrn(mrn: \"SYNTH-MRN-1001\", issuingAuthority: \"METRO_GENOMICS\") { id mrn givenName familyName dateOfBirth sex orders { placerOrderNumber fillerOrderNumber testCode testName specimenType clinicalIndicationIcd10 status } } }"
+  }' | python3 -m json.tool
+```
+
+Expected result:
+- `SYNTH-MRN-1001` (`Elena Samplepatient`) with **2 orders**:
+  - `PLC-BRCA-1001` (`NGS-BRCA12`, `WHOLE_BLOOD`, `Z15.01`) → **`ORDERED`** *(not duplicated despite `--replay`)*
+  - `PLC-SOMATIC-1002` (`NGS-SOLID-500`, `FFPE_TISSUE`, `C50.919`) → **`CANCELLED`**
+
+### Step 6 — Clean Up
+
+```bash
+kill %1 %2 2>/dev/null || true
 kubectl delete namespace hl7-ngs
 ```
 
-*(Note: if you edit Java code and rebuild under the same `:0.1.0` tag, re-run the `kind load` / `minikube image load` command above and run `kubectl rollout restart deployment/core-service deployment/hl7-gateway -n hl7-ngs`.)*
-
 ---
 
-## Run Tests
+## Run Automated Test Suites
 
 ### `hl7-gateway` (Unit + Real TCP MLLP Socket Integration Tests)
 
@@ -125,3 +136,4 @@ docker run --rm \
 1. `docker compose up -d` (starts PostgreSQL on `localhost:5432`)
 2. `cd core-service && ./mvnw spring-boot:run` (HTTP GraphQL on `8080`)
 3. `cd hl7-gateway && ./mvnw spring-boot:run` (MLLP TCP on `2575`, HTTP health on `8081`)
+4. `./scripts/send_hl7.py --replay --verify-graphql`
