@@ -8,6 +8,7 @@ Two-service Java 21 / Spring Boot 3 system for ingesting HL7 v2 patient and NGS 
 - **`hl7-gateway/`** *(Slice 2)*: Spring Boot 3.4, Java 21, HAPI HL7v2 MLLP TCP listener (port `2575`, HTTP health port `8081`), parsing `ADT^A04`, `ADT^A08`, `OML^O21`, and `ORM^O01` (including `ORC-1=CA` cancellations), deduplicating `MSH-10` replays, enforcing zero-PHI logging, and calling `core-service` over HTTP GraphQL.
 - **`k8s/` & `Dockerfile`s** *(Slice 3)*: Multi-stage non-root Java 21 container builds and Kustomize Kubernetes manifests (`hl7-ngs` namespace, Postgres `StatefulSet` + PVC, `core-service` and `hl7-gateway` `Deployment`s, probes, and graceful shutdown).
 - **`samples/` & `scripts/send_hl7.py`** *(Slice 4)*: Synthetic HL7 v2 fixtures (`AA`, `AE`, and `AR` scenarios) and a zero-dependency Python 3 MLLP simulator CLI.
+- **Hardening Pass** *(Slice 5)*: GraphQL/HL7 `AE` vs. `AR` error classification (`INTERNAL_ERROR` → `AR`), `COALESCE` protection for sparse demographic upserts, `ORC-1=CA` patient-ownership and `COMPLETED` order guards (`@Version` optimistic locking), defense-in-depth PHI sanitization, `AA` audit receipt immutability, and a custom `mllp` readiness `HealthIndicator`.
 
 ---
 
@@ -33,7 +34,12 @@ docker build -t hl7-ngs/hl7-gateway:0.1.0 ./hl7-gateway
   minikube image load hl7-ngs/core-service:0.1.0
   minikube image load hl7-ngs/hl7-gateway:0.1.0
   ```
-- **Docker Desktop Kubernetes**: No image-load step required.
+- **Docker Desktop Kubernetes**:
+  - **`kubeadm` mode**: No image-load step required (shares your local Docker image store).
+  - **Built-in `kind` mode**: Import the images into the `desktop-control-plane` node containerd store so pods don't hit `ImagePullBackOff`:
+    ```bash
+    docker save hl7-ngs/core-service:0.1.0 hl7-ngs/hl7-gateway:0.1.0 | docker exec -i desktop-control-plane ctr -n k8s.io images import -
+    ```
 
 ### Step 3 — Deploy the Stack & Port-Forward
 
@@ -57,13 +63,13 @@ kubectl port-forward -n hl7-ngs svc/hl7-gateway 2575:2575
 Send all 6 synthetic fixtures (`ADT^A04`, `OML^O21` + duplicate `MSH-10` replay, `ORM^O01`, `ORC-1=CA` cancel, missing-MRN `AE`, and malformed `AR`) and automatically verify the resulting GraphQL state:
 
 ```bash
-./scripts/send_hl7.py --replay --verify-graphql
+python3 scripts/send_hl7.py --replay --verify-graphql
 ```
 
 You can also send any individual `.hl7` file (or inspect the raw HL7 `ACK`):
 
 ```bash
-./scripts/send_hl7.py samples/oml_o21_ngs_order.hl7 --print-raw-ack
+python3 scripts/send_hl7.py samples/oml_o21_ngs_order.hl7 --print-raw-ack
 ```
 
 *(Note: `samples/*.hl7` use standard `\n` line endings on disk for readability; `send_hl7.py` automatically converts segment endings to HL7's required `\r` (`0x0D`) before MLLP framing.)*
@@ -139,4 +145,4 @@ docker run --rm \
 1. `docker compose up -d` (starts PostgreSQL on `localhost:5432`)
 2. `cd core-service && ./mvnw spring-boot:run` (HTTP GraphQL on `8080`)
 3. `cd hl7-gateway && ./mvnw spring-boot:run` (MLLP TCP on `2575`, HTTP health on `8081`)
-4. `./scripts/send_hl7.py --replay --verify-graphql`
+4. `python3 scripts/send_hl7.py --replay --verify-graphql`
