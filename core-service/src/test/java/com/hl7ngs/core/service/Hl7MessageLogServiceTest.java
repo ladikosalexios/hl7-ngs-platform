@@ -53,7 +53,44 @@ class Hl7MessageLogServiceTest {
                 .isInstanceOf(PhiViolationException.class)
                 .hasMessageContaining("PID");
 
+        // Colon-prefixed and lowercase pid| variants are also blocked
+        RecordHl7MessageLogInput lowercaseColonPid = new RecordHl7MessageLogInput(
+                "MSG-0001B",
+                "ADT^A04",
+                MessageDirection.IN,
+                "ERROR",
+                "AE",
+                "ParseError:pid|1||999^^^HOSP||Secret^Name"
+        );
+        assertThatThrownBy(() -> service.recordMessageLog(lowercaseColonPid))
+                .isInstanceOf(PhiViolationException.class);
+
         verify(repository, never()).upsertMessageLog(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void allowsNonPidWordsContainingPidSubstring() {
+        Hl7MessageLog expected = new Hl7MessageLog(
+                UUID.randomUUID(),
+                "MSG-RAPID-1",
+                "OML^O21",
+                MessageDirection.IN,
+                "ERROR",
+                "AE",
+                "RAPID|PANEL code lookup failed",
+                OffsetDateTime.parse("2026-12-21T15:00:00Z")
+        );
+        when(repository.findByMessageControlId("MSG-RAPID-1")).thenReturn(Optional.of(expected));
+
+        Hl7MessageLog actual = service.recordMessageLog(new RecordHl7MessageLogInput(
+                "MSG-RAPID-1",
+                "OML^O21",
+                MessageDirection.IN,
+                "ERROR",
+                "AE",
+                "RAPID|PANEL code lookup failed"
+        ));
+        assertThat(actual.getMessageControlId()).isEqualTo("MSG-RAPID-1");
     }
 
     @Test

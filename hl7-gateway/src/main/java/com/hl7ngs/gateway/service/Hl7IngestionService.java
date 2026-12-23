@@ -18,6 +18,7 @@ import com.hl7ngs.gateway.hl7.ParsedMshHeader;
 import com.hl7ngs.gateway.hl7.UnsupportedHl7MessageException;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ public class Hl7IngestionService {
 
     private static final Set<String> PATIENT_MESSAGE_TYPES = Set.of("ADT^A04", "ADT^A08");
     private static final Set<String> ORDER_MESSAGE_TYPES = Set.of("OML^O21", "ORM^O01");
+    private static final Pattern SAFE_CONTROL_ID = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
 
     private final Hl7MessageExtractor extractor;
     private final CoreGraphQlClient graphQlClient;
@@ -68,8 +70,8 @@ public class Hl7IngestionService {
         }
 
         if (controlId == null) {
-            String reason = "Missing required MSH-10 message control ID";
-            log.warn("Rejected HL7 message missing MSH-10: messageType={}, ackCode=AE", messageType);
+            String reason = "Missing or invalid MSH-10 message control ID";
+            log.warn("Rejected HL7 message with missing/invalid MSH-10: messageType={}, ackCode=AE", messageType);
             return ackBuilder.buildAck(header, AcknowledgmentCode.AE, reason);
         }
 
@@ -128,6 +130,7 @@ public class Hl7IngestionService {
                     graphQlClient.createGeneticTestOrder(orderCommand.toCreatePayload(patientId));
                 } else {
                     graphQlClient.cancelGeneticTestOrder(
+                            patientId,
                             orderCommand.placerOrderNumber(),
                             orderCommand.fillerOrderNumber()
                     );
@@ -199,7 +202,7 @@ public class Hl7IngestionService {
             return null;
         }
         String trimmed = rawControlId.trim();
-        if (trimmed.isEmpty() || trimmed.length() > 64) {
+        if (!SAFE_CONTROL_ID.matcher(trimmed).matches()) {
             return null;
         }
         return trimmed;

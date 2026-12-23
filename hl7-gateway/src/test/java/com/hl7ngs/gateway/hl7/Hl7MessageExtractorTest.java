@@ -100,4 +100,22 @@ class Hl7MessageExtractorTest {
                     assertThat(ex.getMessage()).doesNotContain("MRN-SECRET-42");
                 });
     }
+
+    @Test
+    void rejectsMultipleOrcSegmentsInSingleMessage() throws Exception {
+        String multiOrcRaw = String.join("\r",
+                "MSH|^~\\&|LIS|ONCO_CLINIC|HL7_GATEWAY|NGS_CORE|20261221121000||OML^O21|MSG-MULTI-1|P|2.5.1",
+                "PID|1||MRN-9001^^^ONCO_CLINIC^MR||Vance^Marcus||19791103|M",
+                "ORC|NW|PLC-8801",
+                "OBR|1|PLC-8801||NGS-500^Comprehensive 500-Gene Panel",
+                "ORC|NW|PLC-8802",
+                "OBR|2|PLC-8802||NGS-RNA^RNA Fusion Panel"
+        ) + "\r";
+
+        Message parsed = hapiContext.getPipeParser().parse(multiOrcRaw);
+
+        assertThatThrownBy(() -> extractor.extractOrder(parsed))
+                .isInstanceOf(Hl7ValidationException.class)
+                .hasMessageContaining("Multiple ORC segments");
+    }
 }

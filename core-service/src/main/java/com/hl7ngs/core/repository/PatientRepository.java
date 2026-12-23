@@ -27,13 +27,13 @@ public interface PatientRepository extends JpaRepository<Patient, UUID> {
                     ON CONFLICT (mrn, issuing_authority) DO UPDATE SET
                         given_name = EXCLUDED.given_name,
                         family_name = EXCLUDED.family_name,
-                        date_of_birth = EXCLUDED.date_of_birth,
-                        sex = EXCLUDED.sex,
+                        date_of_birth = COALESCE(EXCLUDED.date_of_birth, patients.date_of_birth),
+                        sex = COALESCE(EXCLUDED.sex, patients.sex),
                         updated_at = CASE
                             WHEN patients.given_name IS DISTINCT FROM EXCLUDED.given_name
                               OR patients.family_name IS DISTINCT FROM EXCLUDED.family_name
-                              OR patients.date_of_birth IS DISTINCT FROM EXCLUDED.date_of_birth
-                              OR patients.sex IS DISTINCT FROM EXCLUDED.sex
+                              OR patients.date_of_birth IS DISTINCT FROM COALESCE(EXCLUDED.date_of_birth, patients.date_of_birth)
+                              OR patients.sex IS DISTINCT FROM COALESCE(EXCLUDED.sex, patients.sex)
                             THEN EXCLUDED.updated_at
                             ELSE patients.updated_at
                         END

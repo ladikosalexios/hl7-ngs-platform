@@ -29,6 +29,7 @@ public interface Hl7MessageLogRepository extends JpaRepository<Hl7MessageLog, UU
                         status = EXCLUDED.status,
                         ack_code = EXCLUDED.ack_code,
                         error_summary = EXCLUDED.error_summary
+                    WHERE hl7_message_logs.ack_code IS DISTINCT FROM 'AA'
                     """,
             nativeQuery = true
     )

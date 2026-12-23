@@ -15,6 +15,7 @@ import com.hl7ngs.core.graphql.input.UpdateOrderStatusInput;
 import com.hl7ngs.core.repository.GeneticTestOrderRepository;
 import com.hl7ngs.core.repository.PatientRepository;
 import com.hl7ngs.core.service.exception.DuplicateOrderConflictException;
+import com.hl7ngs.core.service.exception.OrderConflictException;
 import com.hl7ngs.core.service.exception.ResourceNotFoundException;
 import java.time.Clock;
 import java.time.Instant;
@@ -170,6 +171,57 @@ class GeneticTestOrderServiceTest {
         );
 
         assertThat(result.getUpdatedAt()).isEqualTo(earlier);
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void updateOrderStatusRejectsPatientMismatchAndCompletedToCancelled() {
+        UUID ownerPatientId = UUID.randomUUID();
+        UUID wrongPatientId = UUID.randomUUID();
+        OffsetDateTime earlier = OffsetDateTime.parse("2026-12-21T14:00:00Z");
+
+        GeneticTestOrder activeOrder = new GeneticTestOrder(
+                UUID.randomUUID(),
+                ownerPatientId,
+                "PLC-3001",
+                null,
+                "NGS-BRCA",
+                "BRCA Panel",
+                "BLOOD",
+                "C50.9",
+                OrderStatus.ORDERED,
+                earlier,
+                earlier
+        );
+        when(orderRepository.findByPlacerOrderNumber("PLC-3001")).thenReturn(Optional.of(activeOrder));
+
+        assertThatThrownBy(() -> service.updateOrderStatus(
+                new UpdateOrderStatusInput("PLC-3001", OrderStatus.CANCELLED, null, wrongPatientId)
+        ))
+                .isInstanceOf(OrderConflictException.class)
+                .hasMessageContaining("different patient");
+
+        GeneticTestOrder completedOrder = new GeneticTestOrder(
+                UUID.randomUUID(),
+                ownerPatientId,
+                "PLC-3002",
+                "FIL-3002",
+                "NGS-BRCA",
+                "BRCA Panel",
+                "BLOOD",
+                "C50.9",
+                OrderStatus.COMPLETED,
+                earlier,
+                earlier
+        );
+        when(orderRepository.findByPlacerOrderNumber("PLC-3002")).thenReturn(Optional.of(completedOrder));
+
+        assertThatThrownBy(() -> service.updateOrderStatus(
+                new UpdateOrderStatusInput("PLC-3002", OrderStatus.CANCELLED, null, ownerPatientId)
+        ))
+                .isInstanceOf(OrderConflictException.class)
+                .hasMessageContaining("COMPLETED");
+
         verify(orderRepository, never()).save(any());
     }
 }

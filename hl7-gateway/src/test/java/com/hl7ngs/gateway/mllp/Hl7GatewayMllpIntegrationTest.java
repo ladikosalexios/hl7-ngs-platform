@@ -33,6 +33,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -56,6 +60,15 @@ class Hl7GatewayMllpIntegrationTest {
 
     @Autowired
     private ProcessedMessageCache processedMessageCache;
+
+    @Autowired
+    private TestRestTemplate restTemplate;
+
+    @Autowired
+    private MllpHealthIndicator mllpHealthIndicator;
+
+    @LocalServerPort
+    private int managementPort;
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) throws IOException {
@@ -151,7 +164,16 @@ class Hl7GatewayMllpIntegrationTest {
         String ackCancel = sendMllpMessage(omlCancel);
         assertAck(ackCancel, "AA", "MSG-OML-CA-1");
 
-        assertThat(RECORDED_CALLS.stream().anyMatch(c -> c.query().contains("updateOrderStatus"))).isTrue();
+        RecordedGraphQlCall cancelCall = RECORDED_CALLS.stream()
+                .filter(c -> c.query().contains("updateOrderStatus"))
+                .findFirst()
+                .orElseThrow();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> cancelInput = (Map<String, Object>) cancelCall.variables().get("input");
+        assertThat(cancelInput)
+                .containsEntry("placerOrderNumber", "PLC-NGS-5001")
+                .containsEntry("status", "CANCELLED")
+                .containsKey("expectedPatientId");
 
         // 6. Verify ZERO PHI in application logs or recorded hl7_message_logs calls
         assertNoPhiLeaked(output.getAll(), List.of("RostovaSecret", "ElenaSecret", "ElenaMariaSecret", "MRN-PHI-1001", "19880412", "PID|"));
@@ -272,7 +294,65 @@ class Hl7GatewayMllpIntegrationTest {
         assertAck(sendMllpMessage(timeoutMsg), "AR", "MSG-TIMEOUT-1");
         assertThat(processedMessageCache.isAlreadyProcessed("MSG-TIMEOUT-1")).isFalse();
 
-        assertNoPhiLeaked(output.getAll(), List.of("DoePhiName", "JanePhiName", "MRN-303", "SECRET_PHI", "PID|"));
+        // 8. GraphQL HTTP 200 with INTERNAL_ERROR (no domain code, e.g. DB down in core-service) -> AR (not AE!)
+        RECORDED_CALLS.clear();
+        STUB_BEHAVIOR.set(StubBehavior.withInternalGraphQlError());
+        String internalErrMsg = String.join("\r",
+                "MSH|^~\\&|HIS|GENOMICS_HOSP|HL7_GATEWAY|NGS_CORE|20261221103700||ADT^A04|MSG-INTERNAL-ERR-1|P|2.5.1",
+                "PID|1||MRN-303^^^GENOMICS_HOSP^MR||DoePhiName^JanePhiName||19900515|F"
+        ) + "\r";
+        assertAck(sendMllpMessage(internalErrMsg), "AR", "MSG-INTERNAL-ERR-1");
+        assertThat(processedMessageCache.isAlreadyProcessed("MSG-INTERNAL-ERR-1")).isFalse();
+        assertThat(RECORDED_CALLS.stream().noneMatch(c -> c.query().contains("recordHl7MessageLog"))).isTrue();
+
+        // 9. Multi-ORC OML^O21 -> rejected with AE (never silently drops second order)
+        STUB_BEHAVIOR.set(StubBehavior.normal());
+        String multiOrcMsg = String.join("\r",
+                "MSH|^~\\&|EHR|GENOMICS_HOSP|HL7_GATEWAY|NGS_CORE|20261221103800||OML^O21|MSG-MULTI-ORC-1|P|2.5.1",
+                "PID|1||MRN-303^^^GENOMICS_HOSP^MR||DoePhiName^JanePhiName||19900515|F",
+                "ORC|NW|PLC-M1",
+                "OBR|1|PLC-M1||NGS-1^Panel 1",
+                "ORC|NW|PLC-M2",
+                "OBR|2|PLC-M2||NGS-2^Panel 2"
+        ) + "\r";
+        assertAck(sendMllpMessage(multiOrcMsg), "AE", "MSG-MULTI-ORC-1");
+
+        // 10. Wrong-patient or completed-order cancel returning ORDER_CONFLICT -> AE
+        STUB_BEHAVIOR.set(StubBehavior.domainErrorOnUpdateStatus("ORDER_CONFLICT"));
+        String badCancelMsg = String.join("\r",
+                "MSH|^~\\&|EHR|GENOMICS_HOSP|HL7_GATEWAY|NGS_CORE|20261221103900||OML^O21|MSG-BAD-CANCEL-1|P|2.5.1",
+                "PID|1||MRN-303^^^GENOMICS_HOSP^MR||DoePhiName^JanePhiName||19900515|F",
+                "ORC|CA|PLC-COMPLETED-99"
+        ) + "\r";
+        assertAck(sendMllpMessage(badCancelMsg), "AE", "MSG-BAD-CANCEL-1");
+
+        // 11. Unsafe MSH-10 characters are rejected with AE and replaced with UNKNOWN in MSA-2
+        STUB_BEHAVIOR.set(StubBehavior.normal());
+        String unsafeMsh10Msg = String.join("\r",
+                "MSH|^~\\&|HIS|GENOMICS_HOSP|HL7_GATEWAY|NGS_CORE|20261221104000||ADT^A04|BAD MSH10 SecretPhiToken|P|2.5.1",
+                "PID|1||MRN-303^^^GENOMICS_HOSP^MR||DoePhiName^JanePhiName||19900515|F"
+        ) + "\r";
+        String unsafeAck = sendMllpMessage(unsafeMsh10Msg);
+        assertAck(unsafeAck, "AE", "UNKNOWN");
+        assertThat(unsafeAck).doesNotContain("SecretPhiToken");
+
+        assertNoPhiLeaked(
+                output.getAll(),
+                List.of("DoePhiName", "JanePhiName", "MRN-303", "SECRET_PHI", "SecretPhiToken", "PID|")
+        );
+    }
+
+    @Test
+    void readinessEndpointIncludesMllpListenerHealthOnHttpPort() {
+        ResponseEntity<String> readiness = restTemplate.getForEntity(
+                "http://127.0.0.1:" + managementPort + "/actuator/health/readiness",
+                String.class
+        );
+        assertThat(readiness.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(readiness.getBody()).contains("\"status\":\"UP\"");
+        assertThat(mllpHealthIndicator.health().getStatus().getCode()).isEqualTo("UP");
+        assertThat(mllpHealthIndicator.health().getDetails())
+                .containsEntry("port", mllpServerLifecycle.getListeningPort());
     }
 
     private String sendMllpMessage(String hl7Payload) throws IOException {
@@ -365,7 +445,19 @@ class Hl7GatewayMllpIntegrationTest {
             }
 
             String responseJson;
-            if (behavior.createOrderErrorCode() != null && query.contains("createGeneticTestOrder")) {
+            if (behavior.internalGraphQlError()) {
+                responseJson = """
+                        {
+                          "data": null,
+                          "errors": [
+                            {
+                              "message": "Database connection pool exhausted",
+                              "extensions": { "classification": "INTERNAL_ERROR" }
+                            }
+                          ]
+                        }
+                        """;
+            } else if (behavior.createOrderErrorCode() != null && query.contains("createGeneticTestOrder")) {
                 responseJson = """
                         {
                           "data": null,
@@ -377,6 +469,18 @@ class Hl7GatewayMllpIntegrationTest {
                           ]
                         }
                         """.formatted(behavior.createOrderErrorCode());
+            } else if (behavior.updateStatusErrorCode() != null && query.contains("updateOrderStatus")) {
+                responseJson = """
+                        {
+                          "data": null,
+                          "errors": [
+                            {
+                              "message": "Order status conflict in core-service",
+                              "extensions": { "code": "%s" }
+                            }
+                          ]
+                        }
+                        """.formatted(behavior.updateStatusErrorCode());
             } else {
                 String generatedId = new UUID(0L, idCounter.getAndIncrement()).toString();
                 String rootField = resolveRootField(query);
@@ -414,21 +518,35 @@ class Hl7GatewayMllpIntegrationTest {
     private record RecordedGraphQlCall(String query, Map<String, Object> variables) {
     }
 
-    private record StubBehavior(int httpStatus, String createOrderErrorCode, long delayMillis) {
+    private record StubBehavior(
+            int httpStatus,
+            String createOrderErrorCode,
+            String updateStatusErrorCode,
+            boolean internalGraphQlError,
+            long delayMillis
+    ) {
         static StubBehavior normal() {
-            return new StubBehavior(200, null, 0);
+            return new StubBehavior(200, null, null, false, 0);
         }
 
         static StubBehavior domainErrorOnCreateOrder(String code) {
-            return new StubBehavior(200, code, 0);
+            return new StubBehavior(200, code, null, false, 0);
+        }
+
+        static StubBehavior domainErrorOnUpdateStatus(String code) {
+            return new StubBehavior(200, null, code, false, 0);
+        }
+
+        static StubBehavior withInternalGraphQlError() {
+            return new StubBehavior(200, null, null, true, 0);
         }
 
         static StubBehavior http503Outage() {
-            return new StubBehavior(503, null, 0);
+            return new StubBehavior(503, null, null, false, 0);
         }
 
         static StubBehavior slowTimeout(long delayMillis) {
-            return new StubBehavior(200, null, delayMillis);
+            return new StubBehavior(200, null, null, false, delayMillis);
         }
     }
 }

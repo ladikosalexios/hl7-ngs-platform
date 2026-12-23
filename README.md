@@ -39,14 +39,17 @@ docker build -t hl7-ngs/hl7-gateway:0.1.0 ./hl7-gateway
 
 ```bash
 kubectl apply -k k8s/
-kubectl wait --for=condition=ready pod --all -n hl7-ngs --timeout=120s
+kubectl rollout status statefulset/postgres deployment/core-service deployment/hl7-gateway -n hl7-ngs --timeout=180s
 ```
 
-In two backgrounded/separate terminals, expose GraphQL (`8080`) and MLLP (`2575`) locally:
+In two separate terminals, expose GraphQL (`8080`) and MLLP (`2575`) locally:
 
 ```bash
-kubectl port-forward -n hl7-ngs svc/core-service 8080:8080 &
-kubectl port-forward -n hl7-ngs svc/hl7-gateway 2575:2575 &
+# Terminal 1 — core-service GraphQL & GraphiQL
+kubectl port-forward -n hl7-ngs svc/core-service 8080:8080
+
+# Terminal 2 — hl7-gateway MLLP TCP socket
+kubectl port-forward -n hl7-ngs svc/hl7-gateway 2575:2575
 ```
 
 ### Step 4 — Run the End-to-End HL7 MLLP Simulator
@@ -85,7 +88,7 @@ Expected result:
 ### Step 6 — Clean Up
 
 ```bash
-kill %1 %2 2>/dev/null || true
+pkill -f "kubectl port-forward -n hl7-ngs" 2>/dev/null || true
 kubectl delete namespace hl7-ngs
 ```
 

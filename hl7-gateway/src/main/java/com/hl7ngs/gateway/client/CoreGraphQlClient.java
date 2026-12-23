@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
@@ -49,6 +50,14 @@ public class CoreGraphQlClient {
                 }
             }
             """;
+
+    private static final Set<String> KNOWN_DOMAIN_ERROR_CODES = Set.of(
+            "DUPLICATE_PLACER_ORDER_CONFLICT",
+            "ORDER_CONFLICT",
+            "RESOURCE_NOT_FOUND",
+            "VALIDATION_ERROR",
+            "PHI_NOT_ALLOWED"
+    );
 
     private final RestClient restClient;
 
@@ -94,12 +103,15 @@ public class CoreGraphQlClient {
         return extractId(data, "createGeneticTestOrder");
     }
 
-    public UUID cancelGeneticTestOrder(String placerOrderNumber, String fillerOrderNumber) {
+    public UUID cancelGeneticTestOrder(UUID expectedPatientId, String placerOrderNumber, String fillerOrderNumber) {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("placerOrderNumber", placerOrderNumber);
         input.put("status", "CANCELLED");
         if (fillerOrderNumber != null) {
             input.put("fillerOrderNumber", fillerOrderNumber);
+        }
+        if (expectedPatientId != null) {
+            input.put("expectedPatientId", expectedPatientId.toString());
         }
 
         Map<String, Object> data = execute(UPDATE_ORDER_STATUS_MUTATION, Map.of("input", input));
@@ -142,9 +154,21 @@ public class CoreGraphQlClient {
 
         if (response.errors() != null && !response.errors().isEmpty()) {
             GraphQlError first = response.errors().getFirst();
-            String code = first.extensions() != null
-                    ? Objects.toString(first.extensions().get("code"), "GRAPHQL_DOMAIN_ERROR")
-                    : "GRAPHQL_DOMAIN_ERROR";
+            Map<String, Object> extensions = first.extensions();
+            String classification = extensions != null
+                    ? Objects.toString(extensions.get("classification"), null)
+                    : null;
+            String code = extensions != null
+                    ? Objects.toString(extensions.get("code"), null)
+                    : null;
+
+            if ("INTERNAL_ERROR".equalsIgnoreCase(classification)
+                    || code == null
+                    || !KNOWN_DOMAIN_ERROR_CODES.contains(code)) {
+                throw new CoreServiceUnavailableException(
+                        "Downstream core-service returned internal or transient GraphQL failure"
+                );
+            }
             throw new CoreServiceDomainException(code, sanitizeDomainErrorCode(code));
         }
 
@@ -168,6 +192,8 @@ public class CoreGraphQlClient {
         return switch (code) {
             case "DUPLICATE_PLACER_ORDER_CONFLICT" ->
                     "Conflicting duplicate placerOrderNumber rejected by core-service";
+            case "ORDER_CONFLICT" ->
+                    "Order update or cancellation conflicted with existing order state in core-service";
             case "RESOURCE_NOT_FOUND" ->
                     "Referenced patient or order was not found in core-service";
             case "VALIDATION_ERROR" ->

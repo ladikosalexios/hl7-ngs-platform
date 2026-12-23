@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class Hl7MessageLogService {
 
     private static final Pattern RAW_PID_SEGMENT_PATTERN =
-            Pattern.compile("(?m)(^|\\r|\\n|\\s)PID\\|");
+            Pattern.compile("(?i)(?:^|[^A-Z0-9])PID\\|");
 
     private final Hl7MessageLogRepository messageLogRepository;
     private final Clock clock;

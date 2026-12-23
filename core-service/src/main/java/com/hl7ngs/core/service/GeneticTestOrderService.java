@@ -7,6 +7,7 @@ import com.hl7ngs.core.graphql.input.UpdateOrderStatusInput;
 import com.hl7ngs.core.repository.GeneticTestOrderRepository;
 import com.hl7ngs.core.repository.PatientRepository;
 import com.hl7ngs.core.service.exception.DuplicateOrderConflictException;
+import com.hl7ngs.core.service.exception.OrderConflictException;
 import com.hl7ngs.core.service.exception.ResourceNotFoundException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -104,6 +105,19 @@ public class GeneticTestOrderService {
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Genetic test order not found for placerOrderNumber: " + placerOrderNumber
                 ));
+
+        if (input.expectedPatientId() != null
+                && !order.getPatientId().equals(input.expectedPatientId())) {
+            throw new OrderConflictException(
+                    "placerOrderNumber '" + placerOrderNumber + "' belongs to a different patient"
+            );
+        }
+
+        if (order.getStatus() == OrderStatus.COMPLETED && input.status() == OrderStatus.CANCELLED) {
+            throw new OrderConflictException(
+                    "Cannot transition COMPLETED order '" + placerOrderNumber + "' to CANCELLED"
+            );
+        }
 
         String newFiller = normalizeNullable(input.fillerOrderNumber());
         boolean statusChanged = order.getStatus() != input.status();

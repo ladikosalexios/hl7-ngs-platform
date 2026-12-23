@@ -76,6 +76,7 @@ input UpdateOrderStatusInput {
     placerOrderNumber: String!
     status: OrderStatus!
     fillerOrderNumber: String
+    expectedPatientId: ID
 }
 
 input RecordHl7MessageLogInput {

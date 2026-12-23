@@ -35,7 +35,8 @@ class CoreGraphQlIntegrationTest {
 
     @Container
     @ServiceConnection
-    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
+            .withTmpFs(Map.of("/var/lib/postgresql/data", "rw"));
 
     @Autowired
     private HttpGraphQlTester graphQlTester;
@@ -119,8 +120,42 @@ class CoreGraphQlIntegrationTest {
         assertThat(updatedResponse.path("upsertPatient.id").entity(String.class).get()).isEqualTo(firstId);
         assertThat(updatedResponse.path("upsertPatient.givenName").entity(String.class).get()).isEqualTo("Elena Maria");
         assertThat(updatedResponse.path("upsertPatient.familyName").entity(String.class).get()).isEqualTo("Rostova-chen");
-        assertThat(OffsetDateTime.parse(updatedResponse.path("upsertPatient.updatedAt").entity(String.class).get()))
+        String afterDemographicUpdateTs = updatedResponse.path("upsertPatient.updatedAt").entity(String.class).get();
+        assertThat(OffsetDateTime.parse(afterDemographicUpdateTs))
                 .isAfterOrEqualTo(OffsetDateTime.parse(firstUpdatedAt));
+
+        // Sparse update omitting dateOfBirth and sex preserves existing DOB and sex without bumping updatedAt
+        Map<String, Object> sparseInput = Map.of(
+                "mrn", "MRN-10001",
+                "issuingAuthority", "GENOMICS_HOSP",
+                "givenName", "Elena Maria",
+                "familyName", "Rostova-chen"
+        );
+        HttpGraphQlTester.Response sparseResponse = graphQlTester.document(upsertMutation)
+                .variable("input", sparseInput)
+                .execute();
+
+        sparseResponse.path("upsertPatient.dateOfBirth").entity(String.class).isEqualTo("1988-04-12");
+        sparseResponse.path("upsertPatient.sex").entity(String.class).isEqualTo("F");
+        assertThat(OffsetDateTime.parse(sparseResponse.path("upsertPatient.updatedAt").entity(String.class).get()))
+                .isEqualTo(OffsetDateTime.parse(afterDemographicUpdateTs));
+
+        // Validation error never echoes rejected input value
+        String overlongPhiName = "SecretPhiName_" + "X".repeat(140);
+        graphQlTester.document(upsertMutation)
+                .variable("input", Map.of(
+                        "mrn", "MRN-10001",
+                        "issuingAuthority", "GENOMICS_HOSP",
+                        "givenName", overlongPhiName,
+                        "familyName", "Rostova"
+                ))
+                .execute()
+                .errors()
+                .satisfy(errors -> {
+                    assertThat(errors).hasSize(1);
+                    assertThat(errors.getFirst().getExtensions()).containsEntry("code", "VALIDATION_ERROR");
+                    assertThat(errors.getFirst().getMessage()).doesNotContain("SecretPhiName_");
+                });
 
         // Concurrent upserts for a brand-new patient never fail with constraint violations
         Map<String, Object> concurrentInput = Map.of(
@@ -351,6 +386,44 @@ class CoreGraphQlIntegrationTest {
                 .path("orderByPlacerNumber.status").entity(String.class).isEqualTo("IN_PROGRESS")
                 .path("orderByPlacerNumber.fillerOrderNumber").entity(String.class).isEqualTo("FIL-LAB-7788");
 
+        // Wrong-patient cancel is rejected with ORDER_CONFLICT
+        String otherPatientId = upsertSamplePatient("MRN-30099", "METRO_LABS");
+        graphQlTester.document(updateMutation)
+                .variable("input", Map.of(
+                        "placerOrderNumber", "PLC-302",
+                        "status", "CANCELLED",
+                        "expectedPatientId", otherPatientId
+                ))
+                .execute()
+                .errors()
+                .satisfy(errors -> {
+                    assertThat(errors).hasSize(1);
+                    assertThat(errors.getFirst().getExtensions()).containsEntry("code", "ORDER_CONFLICT");
+                });
+
+        // Transitioning COMPLETED -> CANCELLED is rejected with ORDER_CONFLICT
+        graphQlTester.document(updateMutation)
+                .variable("input", Map.of(
+                        "placerOrderNumber", "PLC-301",
+                        "status", "COMPLETED"
+                ))
+                .execute()
+                .errors()
+                .verify();
+
+        graphQlTester.document(updateMutation)
+                .variable("input", Map.of(
+                        "placerOrderNumber", "PLC-301",
+                        "status", "CANCELLED",
+                        "expectedPatientId", patientId
+                ))
+                .execute()
+                .errors()
+                .satisfy(errors -> {
+                    assertThat(errors).hasSize(1);
+                    assertThat(errors.getFirst().getExtensions()).containsEntry("code", "ORDER_CONFLICT");
+                });
+
         // Idempotent recordHl7MessageLog + PHI guard
         String logMutation = """
                 mutation LogMessage($input: RecordHl7MessageLogInput!) {
@@ -393,6 +466,22 @@ class CoreGraphQlIntegrationTest {
                 .path("recordHl7MessageLog.ackCode").entity(String.class).isEqualTo("AA");
 
         assertThat(messageLogRepository.count()).isEqualTo(1);
+
+        // Finalized AA receipt is immutable and cannot be overwritten by a later AE/REJECTED attempt
+        graphQlTester.document(logMutation)
+                .variable("input", Map.of(
+                        "messageControlId", "MSG-CTRL-9001",
+                        "messageType", "OML^O21",
+                        "direction", "IN",
+                        "status", "REJECTED",
+                        "ackCode", "AE",
+                        "errorSummary", "Attempted overwrite after AA"
+                ))
+                .execute()
+                .path("recordHl7MessageLog.id").entity(String.class).isEqualTo(logId)
+                .path("recordHl7MessageLog.status").entity(String.class).isEqualTo("PROCESSED")
+                .path("recordHl7MessageLog.ackCode").entity(String.class).isEqualTo("AA")
+                .path("recordHl7MessageLog.errorSummary").valueIsNull();
 
         // Raw PID segment in errorSummary is rejected at GraphQL boundary
         graphQlTester.document(logMutation)

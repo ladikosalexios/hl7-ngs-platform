@@ -9,12 +9,14 @@ import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 @Component
 public class AckBuilder {
 
     private static final DateTimeFormatter HL7_TS_FORMAT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
 
     private final Clock clock;
 
@@ -31,16 +33,19 @@ public class AckBuilder {
             msh.getEncodingCharacters().setValue("^~\\&");
 
             msh.getSendingApplication().getNamespaceID().setValue(
-                    defaultIfBlank(header.receivingApplication(), "HL7_GATEWAY")
+                    safeIdentifierOrDefault(header.receivingApplication(), "HL7_GATEWAY")
             );
             msh.getSendingFacility().getNamespaceID().setValue(
-                    defaultIfBlank(header.receivingFacility(), "NGS_CORE")
+                    safeIdentifierOrDefault(header.receivingFacility(), "NGS_CORE")
             );
-            if (header.sendingApplication() != null) {
-                msh.getReceivingApplication().getNamespaceID().setValue(header.sendingApplication());
+
+            String safeReceivingApp = safeIdentifierOrDefault(header.sendingApplication(), null);
+            if (safeReceivingApp != null) {
+                msh.getReceivingApplication().getNamespaceID().setValue(safeReceivingApp);
             }
-            if (header.sendingFacility() != null) {
-                msh.getReceivingFacility().getNamespaceID().setValue(header.sendingFacility());
+            String safeReceivingFacility = safeIdentifierOrDefault(header.sendingFacility(), null);
+            if (safeReceivingFacility != null) {
+                msh.getReceivingFacility().getNamespaceID().setValue(safeReceivingFacility);
             }
 
             msh.getDateTimeOfMessage().getTime().setValue(
@@ -54,12 +59,16 @@ public class AckBuilder {
 
             String ackControlId = "ACK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 15);
             msh.getMessageControlID().setValue(ackControlId);
-            msh.getProcessingID().getProcessingID().setValue(defaultIfBlank(header.processingId(), "P"));
+            msh.getProcessingID().getProcessingID().setValue(
+                    safeIdentifierOrDefault(header.processingId(), "P")
+            );
             msh.getVersionID().getVersionID().setValue("2.5.1");
 
             MSA msa = ack.getMSA();
             msa.getAcknowledgmentCode().setValue(code.name());
-            msa.getMessageControlID().setValue(defaultIfBlank(header.messageControlId(), "UNKNOWN"));
+            msa.getMessageControlID().setValue(
+                    safeIdentifierOrDefault(header.messageControlId(), "UNKNOWN")
+            );
             if (sanitizedMessage != null && !sanitizedMessage.isBlank()) {
                 msa.getTextMessage().setValue(sanitizedMessage);
             }
@@ -70,7 +79,11 @@ public class AckBuilder {
         }
     }
 
-    private static String defaultIfBlank(String value, String fallback) {
-        return (value == null || value.isBlank()) ? fallback : value;
+    private static String safeIdentifierOrDefault(String value, String fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        String trimmed = value.trim();
+        return SAFE_IDENTIFIER.matcher(trimmed).matches() ? trimmed : fallback;
     }
 }

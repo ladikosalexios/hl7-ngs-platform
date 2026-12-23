@@ -75,6 +75,11 @@ public class MllpServerLifecycle implements SmartLifecycle {
         return running;
     }
 
+    public boolean isActivelyListening() {
+        HL7Service current = this.server;
+        return running && current != null && current.isRunning();
+    }
+
     public int getListeningPort() {
         int bound = socketFactory.getBoundPort();
         return bound > 0 ? bound : properties.mllp().port();

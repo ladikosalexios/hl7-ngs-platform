@@ -101,11 +101,19 @@ public class Hl7MessageExtractor {
     }
 
     public ExtractedOrderCommand extractOrder(Message message) {
-        Segment orc = findFirstSegment(message, "ORC");
-        if (orc == null) {
+        int orcCount = countSegments(message, "ORC");
+        if (orcCount == 0) {
             throw new Hl7ValidationException("Missing required ORC segment");
         }
+        if (orcCount > 1) {
+            throw new Hl7ValidationException("Multiple ORC segments in a single HL7 message are not supported");
+        }
+        int obrCount = countSegments(message, "OBR");
+        if (obrCount > 1) {
+            throw new Hl7ValidationException("Multiple OBR segments in a single HL7 message are not supported");
+        }
 
+        Segment orc = findFirstSegment(message, "ORC");
         Segment obr = findFirstSegment(message, "OBR");
 
         String orderControl = read(orc, 1, 0, 1, 1);
@@ -215,6 +223,24 @@ public class Hl7MessageExtractor {
         } catch (DateTimeParseException ex) {
             throw new Hl7ValidationException("Invalid PID-7 date of birth format; expected YYYYMMDD");
         }
+    }
+
+    private static int countSegments(Group group, String targetName) {
+        int count = 0;
+        try {
+            for (String name : group.getNames()) {
+                for (Structure structure : group.getAll(name)) {
+                    if (targetName.equals(structure.getName()) && structure instanceof Segment) {
+                        count++;
+                    } else if (structure instanceof Group nested) {
+                        count += countSegments(nested, targetName);
+                    }
+                }
+            }
+        } catch (HL7Exception ignored) {
+            // Return count collected so far
+        }
+        return count;
     }
 
     private static Segment findFirstSegment(Group group, String targetName) {

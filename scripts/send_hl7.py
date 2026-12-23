@@ -220,6 +220,8 @@ def run_default_demo(args: argparse.Namespace) -> int:
             f"[{status_tag}] {step.filename:<30} -> ACK={ack.ack_code} "
             f"(expected {step.expected_ack}, MSA-2={ack.control_id}){detail}"
         )
+        if args.print_raw_ack:
+            print(ack.raw_hl7.replace("\r", "\n"))
 
         if args.replay and step.replay_after:
             replay_ack = send_mllp_message(args.host, args.port, raw_text, args.timeout)
@@ -232,6 +234,8 @@ def run_default_demo(args: argparse.Namespace) -> int:
                 f"[{replay_tag}] {step.filename + ' [REPLAY]':<30} -> ACK={replay_ack.ack_code} "
                 f"(expected AA, MSA-2={replay_ack.control_id}){replay_detail}"
             )
+            if args.print_raw_ack:
+                print(replay_ack.raw_hl7.replace("\r", "\n"))
 
     if args.verify_graphql:
         if not verify_graphql_state(args.graphql_url, args.timeout):
